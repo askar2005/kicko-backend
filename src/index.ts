@@ -192,8 +192,27 @@ app.use('/api/slot-discounts', slotDiscountController);
 
 const PORT = process.env.PORT || 5000;
 
-server.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
+const ensureBookingSchema = async () => {
+  try {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "Booking"
+      ADD COLUMN IF NOT EXISTS "isBogo" BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "bogoOfferId" TEXT,
+      ADD COLUMN IF NOT EXISTS "freeSlot" TEXT,
+      ADD COLUMN IF NOT EXISTS "discountAmount" DOUBLE PRECISION NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS "discountPercentage" DOUBLE PRECISION NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS "slotDiscountId" TEXT,
+      ADD COLUMN IF NOT EXISTS "originalAmount" DOUBLE PRECISION;
+    `);
+  } catch (error) {
+    console.warn('Booking schema self-check skipped or failed:', error);
+  }
+};
+
+ensureBookingSchema().finally(() => {
+  server.listen(PORT, () => {
+    console.log(`Server is running on port ${PORT}`);
+  });
 });
 
 

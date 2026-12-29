@@ -1,4 +1,4 @@
-﻿import 'dotenv/config';
+import 'dotenv/config';
 import { Request, Response, Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
@@ -69,13 +69,26 @@ router.post('/send-otp', async (req: Request, res: Response): Promise<any> => {
     const otp = generateOtp();
     otpStore.set(email, { otp, expiresAt: Date.now() + 5 * 60 * 1000 });
 
-    await sendOtpEmail(email, 'Kicko Verification Code', otpEmailHtml(name, otp), name);
-
-    res.json({
-      success: true,
-      message: 'OTP sent successfully',
-      ...(!isProduction ? { devOtp: otp } : {})
-    });
+    try {
+      await sendOtpEmail(email, 'Kicko Verification Code', otpEmailHtml(name, otp), name);
+      return res.json({
+        success: true,
+        message: 'OTP sent successfully',
+        ...(!isProduction ? { devOtp: otp } : {})
+      });
+    } catch (emailError) {
+      console.error('Failed to send OTP email via Brevo:', emailError);
+      if (!isProduction) {
+        console.warn(`[DEV OTP FALLBACK] OTP for ${email}: ${otp}`);
+        return res.json({
+          success: true,
+          message: 'Email service unavailable in dev mode. Use the displayed dev OTP.',
+          devOtp: otp,
+          emailFallback: true
+        });
+      }
+      return safeServerError(res, 'Failed to send OTP email', emailError);
+    }
   } catch (error) {
     return safeServerError(res, 'Failed to send OTP email', error);
   }
@@ -252,13 +265,26 @@ router.post('/forgot-password/send-otp', async (req: Request, res: Response): Pr
     const otp = generateOtp();
     otpStore.set(`reset_${email}`, { otp, expiresAt: Date.now() + 5 * 60 * 1000 });
 
-    await sendOtpEmail(email, 'Kicko Password Reset Code', resetEmailHtml(account.name, otp), account.name);
-
-    res.json({
-      success: true,
-      message: 'Password reset OTP sent',
-      ...(!isProduction ? { devOtp: otp } : {})
-    });
+    try {
+      await sendOtpEmail(email, 'Kicko Password Reset Code', resetEmailHtml(account.name, otp), account.name);
+      return res.json({
+        success: true,
+        message: 'Password reset OTP sent',
+        ...(!isProduction ? { devOtp: otp } : {})
+      });
+    } catch (emailError) {
+      console.error('Failed to send reset OTP email via Brevo:', emailError);
+      if (!isProduction) {
+        console.warn(`[DEV RESET OTP FALLBACK] Reset OTP for ${email}: ${otp}`);
+        return res.json({
+          success: true,
+          message: 'Email service unavailable in dev mode. Use the displayed dev OTP.',
+          devOtp: otp,
+          emailFallback: true
+        });
+      }
+      return safeServerError(res, 'Failed to send reset OTP', emailError);
+    }
   } catch (error) {
     return safeServerError(res, 'Failed to send reset OTP', error);
   }

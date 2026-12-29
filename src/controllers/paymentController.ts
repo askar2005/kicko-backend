@@ -32,12 +32,18 @@ const parseSlot = (slot: string): BookingSlot => {
 
 const getErrorMessage = (error: unknown, fallback: string) => {
   const err = error as any;
-  return (
+  const raw =
     err?.error?.description ||
     err?.response?.data?.error?.description ||
     err?.message ||
-    fallback
-  );
+    fallback;
+  const text = String(raw);
+  // Avoid leaking multi-line Prisma invocation snippets to the client
+  if (text.includes('Invalid `') && text.includes('invocation')) {
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    return lines[lines.length - 1] || fallback;
+  }
+  return text;
 };
 
 const resolveBookingUser = async ({
@@ -373,42 +379,49 @@ router.post('/verify-payment', async (req: Request, res: Response): Promise<any>
     const isBogoActive = Boolean(bogoOffer && slots.length >= 2);
     const paymentDetails = calculateBookingPaymentDetails(turf, slots, isBogoActive, activeDiscounts);
 
-    const bookingResults = await prisma.$transaction(async (tx) => {
-      const createdBookings: Booking[] = [];
+    const bookingResults = await prisma.$transaction(
+      async (tx) => {
+        const createdBookings: Booking[] = [];
 
-      for (let i = 0; i < slots.length; i++) {
-        const slot = slots[i];
-        const { startTime, endTime } = parseSlot(slot);
-        const normSlot = slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim();
-        const isThisSlotFree = isBogoActive && normSlot === paymentDetails.freeSlot;
-        const item = paymentDetails.slotItems[i];
+        for (let i = 0; i < slots.length; i++) {
+          const slot = slots[i];
+          const { startTime, endTime } = parseSlot(slot);
+          const normSlot = slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim();
+          const isThisSlotFree = isBogoActive && normSlot === paymentDetails.freeSlot;
+          const item = paymentDetails.slotItems[i];
 
-        const booking = await createBookingRecord(tx, {
-          userId: user.id,
-          turfId: turfId as string,
-          date: date as string,
-          startTime,
-          endTime,
-          paymentOrderId: razorpay_order_id,
-          paymentId: razorpay_payment_id,
-          paymentStatus: 'PAID',
-          isBogo: isBogoActive,
-          bogoOfferId: bogoOffer?.id || undefined,
-          freeSlot: paymentDetails.freeSlot || undefined,
-          discountAmount: isThisSlotFree
-            ? paymentDetails.discountAmount
-            : item
-            ? item.discountAmount
-            : 0,
-          discountPercentage: item ? item.percentage : 0,
-          slotDiscountId: item?.slotDiscount?.id || undefined,
-          originalAmount: paymentDetails.totalOriginalPrice,
-        });
-        createdBookings.push(booking);
-      }
+          const booking = await createBookingRecord(
+            tx,
+            {
+              userId: user.id,
+              turfId: turfId as string,
+              date: date as string,
+              startTime,
+              endTime,
+              paymentOrderId: razorpay_order_id,
+              paymentId: razorpay_payment_id,
+              paymentStatus: 'PAID',
+              isBogo: isBogoActive,
+              bogoOfferId: bogoOffer?.id || undefined,
+              freeSlot: paymentDetails.freeSlot || undefined,
+              discountAmount: isThisSlotFree
+                ? paymentDetails.discountAmount
+                : item
+                ? item.discountAmount
+                : 0,
+              discountPercentage: item ? item.percentage : 0,
+              slotDiscountId: item?.slotDiscount?.id || undefined,
+              originalAmount: paymentDetails.totalOriginalPrice,
+            },
+            { skipAvailabilityCheck: true }
+          );
+          createdBookings.push(booking);
+        }
 
-      return createdBookings;
-    });
+        return createdBookings;
+      },
+      { maxWait: 10000, timeout: 20000 }
+    );
 
     res.status(200).json({
       message: 'Payment verified and booking confirmed',

@@ -316,36 +316,57 @@ export const ensureSlotsAreBookable = async (
 
 export const createBookingRecord = async (
   client: PrismaClient | Prisma.TransactionClient,
-  bookingData: BookingPayload
+  bookingData: BookingPayload,
+  options?: { skipAvailabilityCheck?: boolean }
 ) => {
-  const requestedSlot = normalizeSlotLabel(`${bookingData.startTime} - ${bookingData.endTime}`);
+  const userId = String(bookingData.userId || '').trim();
+  const turfId = String(bookingData.turfId || '').trim();
+  const date = String(bookingData.date || '').trim();
+  const startTime = String(bookingData.startTime || '').trim();
+  const endTime = String(bookingData.endTime || '').trim();
 
-  await ensureSlotsAreBookable(client, bookingData.turfId, [requestedSlot], bookingData.date);
+  if (!userId || !turfId || !date || !startTime || !endTime) {
+    throw new Error('Missing required booking details (userId, turfId, date, startTime, endTime).');
+  }
+
+  if (!options?.skipAvailabilityCheck) {
+    const requestedSlot = normalizeSlotLabel(`${startTime} - ${endTime}`);
+    await ensureSlotsAreBookable(client, turfId, [requestedSlot], date);
+  }
+
+  const discountAmount = Number(bookingData.discountAmount);
+  const discountPercentage = Number(bookingData.discountPercentage);
+  const originalAmount = bookingData.originalAmount !== undefined && bookingData.originalAmount !== null
+    ? Number(bookingData.originalAmount)
+    : null;
 
   try {
     return await client.booking.create({
       data: {
-        userId: bookingData.userId,
-        turfId: bookingData.turfId,
-        date: bookingData.date,
-        startTime: bookingData.startTime,
-        endTime: bookingData.endTime,
+        userId,
+        turfId,
+        date,
+        startTime,
+        endTime,
         status: 'CONFIRMED',
-        paymentOrderId: bookingData.paymentOrderId,
-        paymentId: bookingData.paymentId,
-        paymentStatus: bookingData.paymentStatus,
-        isBogo: bookingData.isBogo ?? false,
+        paymentOrderId: bookingData.paymentOrderId || null,
+        paymentId: bookingData.paymentId || null,
+        paymentStatus: bookingData.paymentStatus || null,
+        isBogo: Boolean(bookingData.isBogo),
         bogoOfferId: bookingData.bogoOfferId || null,
         freeSlot: bookingData.freeSlot || null,
-        discountAmount: bookingData.discountAmount || 0,
-        discountPercentage: bookingData.discountPercentage || 0,
+        discountAmount: Number.isFinite(discountAmount) ? discountAmount : 0,
+        discountPercentage: Number.isFinite(discountPercentage) ? discountPercentage : 0,
         slotDiscountId: bookingData.slotDiscountId || null,
-        originalAmount: bookingData.originalAmount || null,
+        originalAmount: originalAmount !== null && Number.isFinite(originalAmount) ? originalAmount : null,
       }
     });
   } catch (error: any) {
     if (error?.code === 'P2002') {
       throw new Error('Slot already booked or overlaps with an existing booking');
+    }
+    if (error?.code === 'P2022') {
+      throw new Error('Database schema is out of sync with Booking columns. Please restart the backend server or run prisma db push.');
     }
     throw error;
   }

@@ -1,4 +1,4 @@
-import brevoClient from '../config/brevo';
+import brevoClient, { isEmailConfigured } from '../config/brevo';
 
 export type SendEmailOptions = {
   to: string;
@@ -7,21 +7,39 @@ export type SendEmailOptions = {
   recipientName?: string;
 };
 
+const extractBrevoErrorMessage = (error: unknown): string => {
+  const err = error as any;
+  const bodyMsg = err?.body?.message || err?.response?.data?.message;
+  const status = err?.statusCode || err?.status || err?.response?.status;
+  if (status && bodyMsg) return `Brevo HTTP ${status}: ${bodyMsg}`;
+  if (bodyMsg) return String(bodyMsg);
+  if (err?.message) return String(err.message);
+  return 'Unknown email delivery error';
+};
+
 export const sendTransactionalEmail = async ({
   to,
   subject,
   html,
   recipientName,
 }: SendEmailOptions): Promise<void> => {
-  await brevoClient.transactionalEmails.sendTransacEmail({
-    sender: {
-      name: 'Kicko Platform',
-      email: process.env.SENDER_EMAIL!,
-    },
-    to: [{ email: to, name: recipientName || to }],
-    subject,
-    htmlContent: html,
-  });
+  if (!isEmailConfigured || !brevoClient) {
+    throw new Error('Brevo email client is not configured (missing BREVO_API_KEY or SENDER_EMAIL).');
+  }
+
+  try {
+    await brevoClient.transactionalEmails.sendTransacEmail({
+      sender: {
+        name: 'Kicko Platform',
+        email: process.env.SENDER_EMAIL!.trim(),
+      },
+      to: [{ email: to, name: recipientName || to }],
+      subject,
+      htmlContent: html,
+    });
+  } catch (error) {
+    throw new Error(extractBrevoErrorMessage(error));
+  }
 };
 
 export const otpEmailHtml = (name: string, otp: string) => `

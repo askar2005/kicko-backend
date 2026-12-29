@@ -1,31 +1,30 @@
 import 'dotenv/config';
 import { BrevoClient } from '@getbrevo/brevo';
 
-const validateEmailConfig = (): void => {
+const apiKey = process.env.BREVO_API_KEY?.trim();
+const senderEmail = process.env.SENDER_EMAIL?.trim();
+const isProduction = process.env.NODE_ENV === 'production';
+
+export const isEmailConfigured = Boolean(apiKey && senderEmail);
+
+if (!isEmailConfigured) {
   const missing: string[] = [];
+  if (!apiKey) missing.push('BREVO_API_KEY');
+  if (!senderEmail) missing.push('SENDER_EMAIL');
 
-  if (!process.env.BREVO_API_KEY?.trim()) {
-    missing.push('BREVO_API_KEY');
+  const msg =
+    `Missing email configuration: ${missing.join(', ')}. ` +
+    'SENDER_EMAIL must be verified in your Brevo account (Senders & IP → Senders).';
+
+  if (isProduction) {
+    throw new Error(msg);
+  } else {
+    console.warn(`[Brevo] ${msg} Falling back to devOtp in development mode.`);
   }
+}
 
-  if (!process.env.SENDER_EMAIL?.trim()) {
-    missing.push('SENDER_EMAIL');
-  }
-
-  if (missing.length > 0) {
-    throw new Error(
-      `Missing required email configuration: ${missing.join(', ')}. ` +
-        'Set these environment variables before starting the server. ' +
-        'SENDER_EMAIL must be an email address verified in your Brevo account ' +
-        '(Senders & IP → Senders).'
-    );
-  }
-};
-
-validateEmailConfig();
-
-const brevoClient = new BrevoClient({
-  apiKey: process.env.BREVO_API_KEY!.trim(),
-});
+const brevoClient = isEmailConfigured
+  ? new BrevoClient({ apiKey: apiKey! })
+  : null;
 
 export default brevoClient;
