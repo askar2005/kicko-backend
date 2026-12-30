@@ -124,6 +124,7 @@ const corsOptions: cors.CorsOptions = {
       callback(null, true);
       return;
     }
+    console.warn(`[CORS] Rejected origin: ${normalizedOrigin}`);
     callback(null, false);
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -179,6 +180,34 @@ app.use(
 // Basic health check
 app.get('/', (req, res) => {
   res.send('Kicko Backend is running!');
+});
+
+// Lightweight liveness check (no DB query — safe for Render health checks)
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Readiness check (bounded DB connectivity check)
+app.get('/ready', async (req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.status(200).json({
+      status: 'ready',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('[Readiness] Database check failed:', (error as any)?.code || (error as any)?.name || 'UNKNOWN');
+    res.status(503).json({
+      status: 'unavailable',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 app.get('/api/health', async (req, res) => {
@@ -329,8 +358,8 @@ const ensureDatabaseSchema = async () => {
 };
 
 ensureDatabaseSchema().finally(() => {
-  server.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
+  server.listen(Number(PORT), '0.0.0.0', () => {
+    console.log(`Server is running on port ${PORT} (env=${process.env.NODE_ENV || 'development'})`);
   });
 });
 
@@ -350,6 +379,13 @@ process.on('SIGTERM', () => {
 });
 process.on('SIGINT', () => {
   void shutdown('SIGINT');
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('[Process] Uncaught exception:', error.message);
+  void shutdown('uncaughtException');
 });
 
 
