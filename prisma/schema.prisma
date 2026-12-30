@@ -53,9 +53,12 @@ model Turf {
   images           String?        // JSON array of image URLs
   slotPrices       String?        // JSON mapping of slot times to prices
   activeSlots      String?        // JSON array of active slots
-  blockedSlots     String         @default("[]")
-  ownerBookedSlots String         @default("[]")
-  bookings         Booking[]
+  blockedSlots                String         @default("[]")
+  ownerBookedSlots            String         @default("[]")
+  heroBackgroundImageUrl      String?
+  heroBackgroundImagePublicId String?
+  heroBackgroundUpdatedAt     DateTime?
+  bookings                    Booking[]
   reviews          Review[]
   bogoOffers       BOGOOffer[]
   tournaments      Tournament[]

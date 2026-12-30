@@ -33,6 +33,70 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage });
 
+const MAX_HERO_IMAGE_BYTES = 5 * 1024 * 1024;
+const ALLOWED_HERO_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+const heroUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_HERO_IMAGE_BYTES },
+});
+
+const detectImageExtension = (buffer: Buffer): '.jpg' | '.png' | '.webp' | null => {
+  if (!buffer || buffer.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return '.jpg';
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return '.png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return '.webp';
+  }
+  return null;
+};
+
+const safeDeleteUnusedHeroFile = (publicId: string | null | undefined, turfImagesJson: string | null | undefined) => {
+  if (!publicId) return;
+  const cleanName = path.basename(publicId);
+  if (!cleanName) return;
+
+  // Never delete a file that is also referenced in turf.images
+  try {
+    if (turfImagesJson) {
+      const parsed = JSON.parse(turfImagesJson);
+      if (Array.isArray(parsed) && parsed.some((img) => String(img).includes(cleanName))) {
+        return;
+      }
+    }
+  } catch {
+    // ignore parse errors
+  }
+
+  const targetPath = path.join(uploadsDir, cleanName);
+  if (targetPath.startsWith(uploadsDir) && fs.existsSync(targetPath)) {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      console.warn('Failed to remove old hero background file:', err);
+    }
+  }
+};
+
 // Create a new turf (by Owner)
 router.post('/', authenticateToken, requireRole(['owner']), upload.array('images', 10), async (req: Request, res: Response): Promise<any> => {
   const { name, location, pricePerHour, city, area, sportType, capacity, latitude, longitude, amenities, slotPrices, activeSlots } = req.body;
@@ -114,6 +178,174 @@ router.get('/:id/availability', async (req: Request, res: Response): Promise<any
     });
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch turf availability' });
+  }
+});
+
+// Get public homepage hero background for a turf
+router.get('/:id/hero-background', async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turf = await prisma.turf.findUnique({
+      where: { id: String(req.params.id) },
+      select: {
+        id: true,
+        heroBackgroundImageUrl: true,
+        heroBackgroundUpdatedAt: true,
+      },
+    });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      turfId: turf.id,
+      heroBackgroundImageUrl: turf.heroBackgroundImageUrl || null,
+      heroBackgroundUpdatedAt: turf.heroBackgroundUpdatedAt || null,
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to fetch hero background' });
+  }
+});
+
+// Upload or replace homepage hero background (Authorized Turf Owner only)
+router.put(
+  '/:id/hero-background',
+  authenticateToken,
+  requireRole(['owner']),
+  (req: Request, res: Response, next) => {
+    heroUpload.single('image')(req, res, (err: any) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Image size must be 5 MB or less.' });
+        }
+        return res.status(400).json({ error: err.message || 'Invalid image upload request.' });
+      }
+      next();
+    });
+  },
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const turfId = String(req.params.id);
+      const authUser = (req as any).user;
+
+      const turf = await prisma.turf.findUnique({
+        where: { id: turfId },
+        select: {
+          id: true,
+          ownerId: true,
+          images: true,
+          heroBackgroundImagePublicId: true,
+        },
+      });
+
+      if (!turf) {
+        return res.status(404).json({ error: 'Turf not found' });
+      }
+
+      const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+      }
+
+      const file = (req as any).file as Express.Multer.File | undefined;
+      if (!file || !file.buffer) {
+        return res.status(400).json({ error: 'Please select an image file to upload.' });
+      }
+
+      if (!ALLOWED_HERO_MIME_TYPES.has(String(file.mimetype || '').toLowerCase())) {
+        return res.status(400).json({ error: 'Only JPG, JPEG, PNG, and WebP images are supported.' });
+      }
+
+      const detectedExt = detectImageExtension(file.buffer);
+      if (!detectedExt) {
+        return res.status(400).json({ error: 'Invalid or corrupted image file. Only valid JPG, PNG, or WebP images are allowed.' });
+      }
+
+      const filename = `hero-${turf.id}-${Date.now()}-${Math.round(Math.random() * 1e6)}${detectedExt}`;
+      const destination = path.join(uploadsDir, filename);
+      fs.writeFileSync(destination, file.buffer);
+
+      const previousPublicId = turf.heroBackgroundImagePublicId;
+      const imageUrl = `/uploads/${filename}`;
+      const updatedAt = new Date();
+
+      try {
+        await prisma.turf.update({
+          where: { id: turf.id },
+          data: {
+            heroBackgroundImageUrl: imageUrl,
+            heroBackgroundImagePublicId: filename,
+            heroBackgroundUpdatedAt: updatedAt,
+          },
+        });
+      } catch (dbErr) {
+        // Roll back newly written file if DB update fails
+        if (fs.existsSync(destination)) {
+          fs.unlinkSync(destination);
+        }
+        throw dbErr;
+      }
+
+      if (previousPublicId && previousPublicId !== filename) {
+        safeDeleteUnusedHeroFile(previousPublicId, turf.images);
+      }
+
+      res.json({
+        message: 'Homepage background updated successfully.',
+        heroBackgroundImageUrl: imageUrl,
+        heroBackgroundImagePublicId: filename,
+        heroBackgroundUpdatedAt: updatedAt,
+      });
+    } catch (error) {
+      console.error('Upload hero background error:', error);
+      res.status(500).json({ error: 'Unable to upload the image. Please try again.' });
+    }
+  }
+);
+
+// Remove homepage hero background (Authorized Turf Owner only)
+router.delete('/:id/hero-background', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: {
+        id: true,
+        images: true,
+        heroBackgroundImagePublicId: true,
+      },
+    });
+
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const previousPublicId = turf.heroBackgroundImagePublicId;
+
+    await prisma.turf.update({
+      where: { id: turf.id },
+      data: {
+        heroBackgroundImageUrl: null,
+        heroBackgroundImagePublicId: null,
+        heroBackgroundUpdatedAt: new Date(),
+      },
+    });
+
+    safeDeleteUnusedHeroFile(previousPublicId, turf.images);
+
+    res.json({
+      message: 'Homepage background removed successfully.',
+      heroBackgroundImageUrl: null,
+    });
+  } catch (error) {
+    console.error('Remove hero background error:', error);
+    res.status(500).json({ error: 'Failed to remove homepage background.' });
   }
 });
 

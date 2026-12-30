@@ -84,7 +84,39 @@ const calculateBookingRevenue = (booking: {
   return Number(booking.turf.pricePerHour || 0);
 };
 
-app.use(cors());
+const defaultDevOrigins = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+  'http://localhost:5175',
+  'http://127.0.0.1:5175',
+];
+
+const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+const allowedOrigins = new Set([...defaultDevOrigins, ...configuredCorsOrigins]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin) || configuredCorsOrigins.includes('*')) {
+        callback(null, true);
+        return;
+      }
+      if (process.env.NODE_ENV !== 'production') {
+        callback(null, true);
+        return;
+      }
+      callback(new Error('Not allowed by CORS'));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
 
 // Setup Rate Limiting
 const limiter = rateLimit({
@@ -125,6 +157,24 @@ app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 // Basic health check
 app.get('/', (req, res) => {
   res.send('Kicko Backend is running!');
+});
+
+app.get('/api/health', async (req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({
+      status: 'ok',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('Health check database error:', error);
+    res.status(503).json({
+      status: 'error',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 app.get('/api/admin/dashboard-metrics', async (req, res) => {
@@ -205,6 +255,12 @@ const ensureDatabaseSchema = async () => {
       ADD COLUMN IF NOT EXISTS "discountPercentage" DOUBLE PRECISION NOT NULL DEFAULT 0,
       ADD COLUMN IF NOT EXISTS "slotDiscountId" TEXT,
       ADD COLUMN IF NOT EXISTS "originalAmount" DOUBLE PRECISION;
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "Turf"
+      ADD COLUMN IF NOT EXISTS "heroBackgroundImageUrl" TEXT,
+      ADD COLUMN IF NOT EXISTS "heroBackgroundImagePublicId" TEXT,
+      ADD COLUMN IF NOT EXISTS "heroBackgroundUpdatedAt" TIMESTAMP(3);
     `);
     await prisma.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS "AccessRequest" (
