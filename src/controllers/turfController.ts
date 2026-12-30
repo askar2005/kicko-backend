@@ -515,6 +515,426 @@ router.delete('/:id/card-image', authenticateToken, requireRole(['owner']), asyn
   }
 });
 
+const MAX_GALLERY_IMAGES = 10;
+
+const galleryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_HERO_IMAGE_BYTES, files: MAX_GALLERY_IMAGES },
+});
+
+const parseGalleryImages = (value: string | null | undefined): string[] => {
+  if (!value) return [];
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      const url = String(item || '').trim();
+      if (!url || url.startsWith('blob:') || seen.has(url)) continue;
+      seen.add(url);
+      result.push(url);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+};
+
+const safeDeleteUnusedGalleryFile = (
+  imageUrl: string | null | undefined,
+  turf: {
+    images?: string | null;
+    heroBackgroundImagePublicId?: string | null;
+    turfCardImagePublicId?: string | null;
+  },
+  remainingImages: string[]
+) => {
+  if (!imageUrl || !imageUrl.startsWith('/uploads/')) return;
+  const cleanName = path.basename(imageUrl.split('?')[0]);
+  if (!cleanName) return;
+
+  if (turf.heroBackgroundImagePublicId && path.basename(turf.heroBackgroundImagePublicId) === cleanName) {
+    return;
+  }
+  if (turf.turfCardImagePublicId && path.basename(turf.turfCardImagePublicId) === cleanName) {
+    return;
+  }
+  if (remainingImages.some((img) => img.includes(cleanName))) {
+    return;
+  }
+
+  const targetPath = path.join(uploadsDir, cleanName);
+  if (targetPath.startsWith(uploadsDir) && fs.existsSync(targetPath)) {
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      console.warn('Failed to remove old gallery image file:', err);
+    }
+  }
+};
+
+// Get public gallery images for a turf
+router.get('/:id/gallery', async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turf = await prisma.turf.findUnique({
+      where: { id: String(req.params.id) },
+      select: {
+        id: true,
+        images: true,
+        updatedAt: true,
+      },
+    });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      turfId: turf.id,
+      images: parseGalleryImages(turf.images),
+      updatedAt: turf.updatedAt,
+    });
+  } catch (error) {
+    console.error('Fetch gallery images error:', error);
+    res.status(500).json({ error: 'Failed to fetch gallery images' });
+  }
+});
+
+// Upload multiple gallery images and append to existing gallery (Authorized Turf Owner only)
+router.post(
+  '/:id/gallery',
+  authenticateToken,
+  requireRole(['owner']),
+  (req: Request, res: Response, next) => {
+    galleryUpload.array('images', MAX_GALLERY_IMAGES)(req, res, (err: any) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Each image must be 5 MB or less.' });
+        }
+        if (err.code === 'LIMIT_FILE_COUNT') {
+          return res.status(400).json({ error: `You can upload up to ${MAX_GALLERY_IMAGES} images at a time.` });
+        }
+        return res.status(400).json({ error: err.message || 'Invalid gallery upload request.' });
+      }
+      next();
+    });
+  },
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const turfId = String(req.params.id);
+      const authUser = (req as any).user;
+
+      const turf = await prisma.turf.findUnique({
+        where: { id: turfId },
+        select: {
+          id: true,
+          images: true,
+        },
+      });
+
+      if (!turf) {
+        return res.status(404).json({ error: 'Turf not found' });
+      }
+
+      const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+      }
+
+      const files = ((req as any).files as Express.Multer.File[]) || [];
+      if (files.length === 0) {
+        return res.status(400).json({ error: 'Please select at least one image to upload.' });
+      }
+
+      const existingImages = parseGalleryImages(turf.images);
+      if (existingImages.length + files.length > MAX_GALLERY_IMAGES) {
+        return res.status(400).json({
+          error: `Maximum ${MAX_GALLERY_IMAGES} gallery images allowed. You currently have ${existingImages.length}.`,
+        });
+      }
+
+      const writtenFiles: string[] = [];
+      const uploadedUrls: string[] = [];
+
+      try {
+        for (const file of files) {
+          if (!file || !file.buffer) {
+            throw new Error('INVALID_FILE: One of the selected files is empty.');
+          }
+          if (!ALLOWED_HERO_MIME_TYPES.has(String(file.mimetype || '').toLowerCase())) {
+            throw new Error('INVALID_FILE: Only JPG, JPEG, PNG, and WebP images are supported.');
+          }
+          const detectedExt = detectImageExtension(file.buffer);
+          if (!detectedExt) {
+            throw new Error('INVALID_FILE: One of the files is invalid or corrupted. Only valid JPG, PNG, or WebP images are allowed.');
+          }
+
+          const filename = `gallery-${turf.id}-${Date.now()}-${Math.round(Math.random() * 1e6)}${detectedExt}`;
+          const destination = path.join(uploadsDir, filename);
+          fs.writeFileSync(destination, file.buffer);
+          writtenFiles.push(destination);
+          uploadedUrls.push(`/uploads/${filename}`);
+        }
+
+        const nextImages = [...existingImages, ...uploadedUrls];
+        const updatedTurf = await prisma.turf.update({
+          where: { id: turf.id },
+          data: { images: JSON.stringify(nextImages) },
+          select: { id: true, images: true, updatedAt: true },
+        });
+
+        res.status(201).json({
+          message: `${uploadedUrls.length} gallery image${uploadedUrls.length > 1 ? 's' : ''} uploaded successfully.`,
+          uploadedUrls,
+          images: parseGalleryImages(updatedTurf.images),
+          updatedAt: updatedTurf.updatedAt,
+        });
+      } catch (uploadErr: any) {
+        for (const filePath of writtenFiles) {
+          if (fs.existsSync(filePath)) {
+            try {
+              fs.unlinkSync(filePath);
+            } catch {
+              // ignore cleanup errors
+            }
+          }
+        }
+        const msg = String(uploadErr?.message || '');
+        if (msg.startsWith('INVALID_FILE:')) {
+          return res.status(400).json({ error: msg.replace('INVALID_FILE:', '').trim() });
+        }
+        throw uploadErr;
+      }
+    } catch (error) {
+      console.error('Upload gallery images error:', error);
+      res.status(500).json({ error: 'Unable to upload gallery images. Please try again.' });
+    }
+  }
+);
+
+// Replace a single gallery image in place (Authorized Turf Owner only)
+router.put(
+  '/:id/gallery/replace',
+  authenticateToken,
+  requireRole(['owner']),
+  (req: Request, res: Response, next) => {
+    heroUpload.single('image')(req, res, (err: any) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Image size must be 5 MB or less.' });
+        }
+        return res.status(400).json({ error: err.message || 'Invalid image upload request.' });
+      }
+      next();
+    });
+  },
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const turfId = String(req.params.id);
+      const authUser = (req as any).user;
+      const oldImageUrl = String(req.body?.oldImageUrl || '').trim();
+
+      if (!oldImageUrl) {
+        return res.status(400).json({ error: 'oldImageUrl is required.' });
+      }
+
+      const turf = await prisma.turf.findUnique({
+        where: { id: turfId },
+        select: {
+          id: true,
+          images: true,
+          heroBackgroundImagePublicId: true,
+          turfCardImagePublicId: true,
+        },
+      });
+
+      if (!turf) {
+        return res.status(404).json({ error: 'Turf not found' });
+      }
+
+      const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+      }
+
+      const file = (req as any).file as Express.Multer.File | undefined;
+      if (!file || !file.buffer) {
+        return res.status(400).json({ error: 'Please select a replacement image file.' });
+      }
+      if (!ALLOWED_HERO_MIME_TYPES.has(String(file.mimetype || '').toLowerCase())) {
+        return res.status(400).json({ error: 'Only JPG, JPEG, PNG, and WebP images are supported.' });
+      }
+      const detectedExt = detectImageExtension(file.buffer);
+      if (!detectedExt) {
+        return res.status(400).json({ error: 'Invalid or corrupted image file. Only valid JPG, PNG, or WebP images are allowed.' });
+      }
+
+      const existingImages = parseGalleryImages(turf.images);
+      const targetIndex = existingImages.indexOf(oldImageUrl);
+      if (targetIndex === -1) {
+        return res.status(404).json({ error: 'Original gallery image not found.' });
+      }
+
+      const filename = `gallery-${turf.id}-${Date.now()}-${Math.round(Math.random() * 1e6)}${detectedExt}`;
+      const destination = path.join(uploadsDir, filename);
+      fs.writeFileSync(destination, file.buffer);
+      const newImageUrl = `/uploads/${filename}`;
+
+      const nextImages = [...existingImages];
+      nextImages[targetIndex] = newImageUrl;
+
+      let updatedTurf;
+      try {
+        updatedTurf = await prisma.turf.update({
+          where: { id: turf.id },
+          data: { images: JSON.stringify(nextImages) },
+          select: { id: true, images: true, updatedAt: true },
+        });
+      } catch (dbErr) {
+        if (fs.existsSync(destination)) fs.unlinkSync(destination);
+        throw dbErr;
+      }
+
+      safeDeleteUnusedGalleryFile(oldImageUrl, turf, nextImages);
+
+      res.json({
+        message: 'Gallery image replaced successfully.',
+        oldImageUrl,
+        newImageUrl,
+        images: parseGalleryImages(updatedTurf.images),
+        updatedAt: updatedTurf.updatedAt,
+      });
+    } catch (error) {
+      console.error('Replace gallery image error:', error);
+      res.status(500).json({ error: 'Failed to replace gallery image.' });
+    }
+  }
+);
+
+// Save, reorder, set primary, or remove gallery images (Authorized Turf Owner only)
+router.put('/:id/gallery', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+    const rawImages = req.body?.images;
+
+    if (!Array.isArray(rawImages)) {
+      return res.status(400).json({ error: 'images must be an array of image URLs.' });
+    }
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: {
+        id: true,
+        images: true,
+        heroBackgroundImagePublicId: true,
+        turfCardImagePublicId: true,
+      },
+    });
+
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const nextImages: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawImages) {
+      const url = String(item || '').trim();
+      if (!url) continue;
+      if (url.startsWith('blob:') || url.startsWith('data:')) {
+        return res.status(400).json({ error: 'Temporary blob or data URLs cannot be saved to the gallery.' });
+      }
+      if (!seen.has(url)) {
+        seen.add(url);
+        nextImages.push(url);
+      }
+    }
+
+    if (nextImages.length > MAX_GALLERY_IMAGES) {
+      return res.status(400).json({ error: `Maximum ${MAX_GALLERY_IMAGES} gallery images allowed.` });
+    }
+
+    const previousImages = parseGalleryImages(turf.images);
+    const removedImages = previousImages.filter((url) => !seen.has(url));
+
+    const updatedTurf = await prisma.turf.update({
+      where: { id: turf.id },
+      data: { images: JSON.stringify(nextImages) },
+      select: { id: true, images: true, updatedAt: true },
+    });
+
+    for (const removed of removedImages) {
+      safeDeleteUnusedGalleryFile(removed, turf, nextImages);
+    }
+
+    res.json({
+      message: 'Gallery updated successfully.',
+      images: parseGalleryImages(updatedTurf.images),
+      updatedAt: updatedTurf.updatedAt,
+    });
+  } catch (error) {
+    console.error('Update gallery images error:', error);
+    res.status(500).json({ error: 'Failed to update gallery images.' });
+  }
+});
+
+// Delete a single gallery image (Authorized Turf Owner only)
+router.delete('/:id/gallery', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+    const imageUrl = String(req.body?.imageUrl || req.query?.imageUrl || '').trim();
+
+    if (!imageUrl) {
+      return res.status(400).json({ error: 'imageUrl is required.' });
+    }
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: {
+        id: true,
+        images: true,
+        heroBackgroundImagePublicId: true,
+        turfCardImagePublicId: true,
+      },
+    });
+
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const existingImages = parseGalleryImages(turf.images);
+    const nextImages = existingImages.filter((url) => url !== imageUrl);
+
+    const updatedTurf = await prisma.turf.update({
+      where: { id: turf.id },
+      data: { images: JSON.stringify(nextImages) },
+      select: { id: true, images: true, updatedAt: true },
+    });
+
+    safeDeleteUnusedGalleryFile(imageUrl, turf, nextImages);
+
+    res.json({
+      message: 'Gallery image removed successfully.',
+      images: parseGalleryImages(updatedTurf.images),
+      updatedAt: updatedTurf.updatedAt,
+    });
+  } catch (error) {
+    console.error('Delete gallery image error:', error);
+    res.status(500).json({ error: 'Failed to remove gallery image.' });
+  }
+});
+
 // Get single turf
 router.get('/:id', async (req: Request, res: Response): Promise<any> => {
   try {
@@ -525,6 +945,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<any> => {
     if (!turf) {
       return res.status(404).json({ error: 'Turf not found' });
     }
+    res.setHeader('Cache-Control', 'no-store');
     res.json(turf);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch turf' });
