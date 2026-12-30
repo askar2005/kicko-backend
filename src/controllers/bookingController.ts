@@ -1,11 +1,11 @@
 import { Request, Response, Router } from 'express';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken } from '../middlewares/authMiddleware';
 import { classifySlotTimeStatus, getIstDateString, parseBookingDate, SlotValidationError } from '../utils/istTime';
 import { hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 export type BookingPayload = {
   userId: string;

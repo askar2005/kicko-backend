@@ -1,12 +1,11 @@
 import { Request, Response, Router } from 'express';
 import crypto from 'crypto';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { razorpayClient, razorpayKeyId } from '../config/razorpay';
 import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const generateRegistrationId = (): string => {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';

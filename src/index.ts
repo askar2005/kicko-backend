@@ -1,11 +1,11 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import path from 'path';
 import http from 'http';
 import { Server } from 'socket.io';
 import rateLimit from 'express-rate-limit';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from './lib/prisma';
 import bookingController from './controllers/bookingController';
 import paymentController from './controllers/paymentController';
 import turfController from './controllers/turfController';
@@ -15,10 +15,7 @@ import tournamentController from './controllers/tournamentController';
 import slotDiscountController from './controllers/slotDiscountController';
 import accessRequestController from './controllers/accessRequestController';
 
-dotenv.config();
-
 const app = express();
-const prisma = new PrismaClient();
 
 const formatMonthKey = (date: Date) => {
   const year = date.getFullYear();
@@ -164,14 +161,20 @@ io.on('connection', (socket) => {
   });
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   if (err instanceof SyntaxError && 'body' in err) {
     return res.status(400).json({ success: false, error: 'Invalid JSON request body' });
   }
   next(err);
 });
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+app.use(
+  '/uploads',
+  express.static(path.join(__dirname, '../uploads'), {
+    maxAge: '7d',
+    etag: true,
+  })
+);
 
 // Basic health check
 app.get('/', (req, res) => {
@@ -329,6 +332,24 @@ ensureDatabaseSchema().finally(() => {
   server.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });
+});
+
+const shutdown = async (signal: string) => {
+  console.log(`Received ${signal}. Closing server gracefully...`);
+  server.close(async () => {
+    try {
+      await prisma.$disconnect();
+    } finally {
+      process.exit(0);
+    }
+  });
+};
+
+process.on('SIGTERM', () => {
+  void shutdown('SIGTERM');
+});
+process.on('SIGINT', () => {
+  void shutdown('SIGINT');
 });
 
 

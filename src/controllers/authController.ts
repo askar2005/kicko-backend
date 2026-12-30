@@ -1,12 +1,11 @@
 import 'dotenv/config';
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { otpEmailHtml, resetEmailHtml, sendOtpEmail } from '../services/emailService';
 
 const router = Router();
-const prisma = new PrismaClient();
 const JWT_SECRET = process.env.JWT_SECRET || 'kicko_jwt_secret_token_123_key';
 const isProduction = process.env.NODE_ENV === 'production';
 

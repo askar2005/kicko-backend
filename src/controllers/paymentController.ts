@@ -1,13 +1,13 @@
 import 'dotenv/config';
 import { Request, Response, Router } from 'express';
 import crypto from 'crypto';
-import { Booking, PrismaClient } from '@prisma/client';
+import { Booking } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { razorpayClient, razorpayKeyId } from '../config/razorpay';
 import { createBookingRecord, ensureSlotsAreBookable } from './bookingController';
 import { SlotValidationError } from '../utils/istTime';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 type BookingSlot = {
   startTime: string;

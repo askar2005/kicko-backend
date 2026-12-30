@@ -1,10 +1,9 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const normalizeSlotLabel = (slot: string) =>
   slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim();

@@ -1,10 +1,9 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // ==========================================
 // TURF OWNER ENDPOINTS

@@ -1,10 +1,9 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken, requireRole } from '../middlewares/authMiddleware';
 import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 const normalizeDateStr = (dateVal: unknown): string => {
   if (!dateVal) return '';

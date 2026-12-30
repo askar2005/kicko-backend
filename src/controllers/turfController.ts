@@ -1,5 +1,5 @@
 import { Request, Response, Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import { authenticateToken, requireRole } from '../middlewares/authMiddleware';
 import { hasOwnerTurfAccess } from '../utils/turfAuth';
 import multer from 'multer';
@@ -13,7 +13,6 @@ import {
 } from './bookingController';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // Ensure uploads directory exists
 const uploadsDir = path.join(__dirname, '../../uploads');
@@ -177,6 +176,7 @@ router.get('/:id/availability', async (req: Request, res: Response): Promise<any
       slotStates: snapshot.slotStates
     });
   } catch (error) {
+    console.error('Fetch turf availability error:', error);
     res.status(500).json({ error: 'Failed to fetch turf availability' });
   }
 });
@@ -948,6 +948,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<any> => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(turf);
   } catch (error) {
+    console.error('Fetch single turf error:', error);
     res.status(500).json({ error: 'Failed to fetch turf' });
   }
 });
