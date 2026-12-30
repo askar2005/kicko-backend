@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { Booking, PrismaClient } from '@prisma/client';
 import { razorpayClient, razorpayKeyId } from '../config/razorpay';
 import { createBookingRecord, ensureSlotsAreBookable } from './bookingController';
+import { SlotValidationError } from '../utils/istTime';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -279,6 +280,9 @@ router.post('/create-order', async (req: Request, res: Response): Promise<any> =
       freeSlot: paymentDetails.freeSlot,
     });
   } catch (error: any) {
+    if (error instanceof SlotValidationError) {
+      return res.status(error.statusCode).json({ error: error.message, code: error.code });
+    }
     console.error('Create order error:', error);
     res.status(500).json({ error: getErrorMessage(error, 'Failed to create payment order') });
   }
@@ -356,7 +360,48 @@ router.post('/verify-payment', async (req: Request, res: Response): Promise<any>
       return res.status(404).json({ error: 'Turf not found' });
     }
 
-    await ensureSlotsAreBookable(prisma, turfId, slots, date);
+    try {
+      await ensureSlotsAreBookable(prisma, turfId, slots, date);
+    } catch (validationError: any) {
+      const code = validationError instanceof SlotValidationError ? validationError.code : 'SLOT_UNAVAILABLE';
+      const reason = validationError?.message || 'Selected slot is no longer available for booking.';
+      console.error('[PAYMENT_RECONCILIATION_REQUIRED]', {
+        razorpay_order_id,
+        razorpay_payment_id,
+        turfId,
+        date,
+        slots,
+        code,
+        reason,
+      });
+
+      let refundInitiated = false;
+      try {
+        await razorpayClient.payments.refund(razorpay_payment_id, {
+          notes: {
+            reason,
+            code,
+            turfId: String(turfId),
+            date: String(date),
+          },
+        });
+        refundInitiated = true;
+      } catch (refundError) {
+        console.error('[PAYMENT_REFUND_FAILED]', {
+          razorpay_payment_id,
+          refundError,
+        });
+      }
+
+      return res.status(409).json({
+        error: refundInitiated
+          ? `${reason} Your payment has been automatically queued for refund.`
+          : `${reason} Your payment was received and flagged for manual refund reconciliation.`,
+        code,
+        paymentId: razorpay_payment_id,
+        refundInitiated,
+      });
+    }
 
     // Check active BOGO offer for metadata logging
     const bogoOffer = await prisma.bOGOOffer.findFirst({

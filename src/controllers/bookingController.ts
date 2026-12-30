@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { authenticateToken } from '../middlewares/authMiddleware';
+import { classifySlotTimeStatus, getIstDateString, parseBookingDate, SlotValidationError } from '../utils/istTime';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -183,10 +184,12 @@ export const cleanupExpiredOwnerBookedSlots = async (
   return activeHolds;
 };
 
-export type TurfSlotState = 'OPEN' | 'BOOKED' | 'OWNER_BOOKED' | 'BLOCKED';
+export type TurfSlotState = 'OPEN' | 'BOOKED' | 'OWNER_BOOKED' | 'BLOCKED' | 'EXPIRED' | 'STARTED';
 
 export type TurfSlotSnapshot = {
   turfId: string;
+  serverTime: string;
+  istDate: string;
   activeSlots: string[];
   blockedSlots: string[];
   blockedSlotEntries: BlockedSlotEntry[];
@@ -202,7 +205,8 @@ export type TurfSlotSnapshot = {
 export const getTurfSlotSnapshot = async (
   client: PrismaClient | Prisma.TransactionClient,
   turfId: string,
-  date?: string
+  date?: string,
+  now: Date = new Date()
 ): Promise<TurfSlotSnapshot> => {
   const turf = await client.turf.findUnique({
     where: { id: turfId },
@@ -266,11 +270,23 @@ export const getTurfSlotSnapshot = async (
       };
     }
 
+    if (date) {
+      const timeCheck = classifySlotTimeStatus(date, normalizedSlot, now);
+      if (!timeCheck.eligible) {
+        return {
+          slot: normalizedSlot,
+          state: timeCheck.code === 'SLOT_ALREADY_STARTED' ? ('STARTED' as const) : ('EXPIRED' as const),
+        };
+      }
+    }
+
     return { slot: normalizedSlot, state: 'OPEN' as const };
   });
 
   return {
     turfId,
+    serverTime: now.toISOString(),
+    istDate: getIstDateString(now),
     activeSlots: approvedSlots,
     blockedSlots,
     blockedSlotEntries,
@@ -284,30 +300,57 @@ export const ensureSlotsAreBookable = async (
   client: PrismaClient | Prisma.TransactionClient,
   turfId: string,
   slots: string[],
-  date?: string
+  date?: string,
+  now: Date = new Date()
 ) => {
-  const snapshot = await getTurfSlotSnapshot(client, turfId, date);
+  if (!date || !parseBookingDate(date)) {
+    throw new SlotValidationError('INVALID_DATE', 'A valid booking date (YYYY-MM-DD) is required.', 400);
+  }
+
+  const todayIst = getIstDateString(now);
+  if (date.trim() < todayIst) {
+    throw new SlotValidationError(
+      'PAST_DATE_NOT_ALLOWED',
+      'Past dates cannot be booked. Please select today or a future date.',
+      400
+    );
+  }
+
+  const snapshot = await getTurfSlotSnapshot(client, turfId, date, now);
   const activeSlotSet = new Set(snapshot.activeSlots);
   const stateMap = new Map(snapshot.slotStates.map((slot) => [slot.slot, slot]));
 
   for (const slot of slots) {
     const normalizedSlot = normalizeSlotLabel(slot);
 
+    const timeCheck = classifySlotTimeStatus(date, normalizedSlot, now);
+    if (!timeCheck.eligible) {
+      throw new SlotValidationError(timeCheck.code, timeCheck.reason, 400);
+    }
+
     if (snapshot.activeSlots.length > 0 && !activeSlotSet.has(normalizedSlot)) {
-      throw new Error(`Slot ${normalizedSlot} is not approved for this turf`);
+      throw new SlotValidationError('SLOT_UNAVAILABLE', `Slot ${normalizedSlot} is not approved for this turf`, 400);
     }
 
     const currentState = stateMap.get(normalizedSlot)?.state;
     if (currentState === 'BLOCKED') {
-      throw new Error(`Slot ${normalizedSlot} is blocked by the owner`);
+      throw new SlotValidationError('SLOT_UNAVAILABLE', `Slot ${normalizedSlot} is blocked by the owner`, 409);
     }
 
     if (currentState === 'OWNER_BOOKED') {
-      throw new Error(`Slot ${normalizedSlot} is already marked booked by the owner`);
+      throw new SlotValidationError('SLOT_UNAVAILABLE', `Slot ${normalizedSlot} is already marked booked by the owner`, 409);
     }
 
     if (currentState === 'BOOKED') {
-      throw new Error(`Slot ${normalizedSlot} is already booked`);
+      throw new SlotValidationError('SLOT_UNAVAILABLE', `Slot ${normalizedSlot} is already booked`, 409);
+    }
+
+    if (currentState === 'STARTED') {
+      throw new SlotValidationError('SLOT_ALREADY_STARTED', `Slot ${normalizedSlot} has already started and cannot be booked.`, 400);
+    }
+
+    if (currentState === 'EXPIRED') {
+      throw new SlotValidationError('SLOT_EXPIRED', `Slot ${normalizedSlot} has already expired.`, 400);
     }
   }
 
@@ -426,6 +469,9 @@ router.post('/', authenticateToken, async (req: Request, res: Response): Promise
 
     res.status(201).json(booking);
   } catch (error: any) {
+    if (error instanceof SlotValidationError) {
+      return res.status(error.statusCode).json({ error: error.message, code: error.code });
+    }
     res.status(400).json({ error: error.message || 'Failed to create booking' });
   }
 });

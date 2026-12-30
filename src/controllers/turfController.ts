@@ -102,6 +102,8 @@ router.get('/:id/availability', async (req: Request, res: Response): Promise<any
     const snapshot = await getTurfSlotSnapshot(prisma, String(req.params.id), date ? String(date) : undefined);
 
     res.json({
+      serverTime: snapshot.serverTime,
+      istDate: snapshot.istDate,
       activeSlots: snapshot.activeSlots,
       blockedSlots: snapshot.blockedSlots,
       blockedSlotEntries: snapshot.blockedSlotEntries,
