@@ -349,6 +349,172 @@ router.delete('/:id/hero-background', authenticateToken, requireRole(['owner']),
   }
 });
 
+// Get public turf card image for a turf
+router.get('/:id/card-image', async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turf = await prisma.turf.findUnique({
+      where: { id: String(req.params.id) },
+      select: {
+        id: true,
+        turfCardImageUrl: true,
+        turfCardUpdatedAt: true,
+      },
+    });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      turfId: turf.id,
+      turfCardImageUrl: turf.turfCardImageUrl || null,
+      turfCardUpdatedAt: turf.turfCardUpdatedAt || null,
+    });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to fetch turf card image' });
+  }
+});
+
+// Upload or replace turf card image (Authorized Turf Owner only)
+router.put(
+  '/:id/card-image',
+  authenticateToken,
+  requireRole(['owner']),
+  (req: Request, res: Response, next) => {
+    heroUpload.single('image')(req, res, (err: any) => {
+      if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return res.status(400).json({ error: 'Image size must be 5 MB or less.' });
+        }
+        return res.status(400).json({ error: err.message || 'Invalid image upload request.' });
+      }
+      next();
+    });
+  },
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const turfId = String(req.params.id);
+      const authUser = (req as any).user;
+
+      const turf = await prisma.turf.findUnique({
+        where: { id: turfId },
+        select: {
+          id: true,
+          images: true,
+          turfCardImagePublicId: true,
+        },
+      });
+
+      if (!turf) {
+        return res.status(404).json({ error: 'Turf not found' });
+      }
+
+      const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+      }
+
+      const file = (req as any).file as Express.Multer.File | undefined;
+      if (!file || !file.buffer) {
+        return res.status(400).json({ error: 'Please select an image file to upload.' });
+      }
+
+      if (!ALLOWED_HERO_MIME_TYPES.has(String(file.mimetype || '').toLowerCase())) {
+        return res.status(400).json({ error: 'Only JPG, JPEG, PNG, and WebP images are supported.' });
+      }
+
+      const detectedExt = detectImageExtension(file.buffer);
+      if (!detectedExt) {
+        return res.status(400).json({ error: 'Invalid or corrupted image file. Only valid JPG, PNG, or WebP images are allowed.' });
+      }
+
+      const filename = `card-${turf.id}-${Date.now()}-${Math.round(Math.random() * 1e6)}${detectedExt}`;
+      const destination = path.join(uploadsDir, filename);
+      fs.writeFileSync(destination, file.buffer);
+
+      const previousPublicId = turf.turfCardImagePublicId;
+      const imageUrl = `/uploads/${filename}`;
+      const updatedAt = new Date();
+
+      try {
+        await prisma.turf.update({
+          where: { id: turf.id },
+          data: {
+            turfCardImageUrl: imageUrl,
+            turfCardImagePublicId: filename,
+            turfCardUpdatedAt: updatedAt,
+          },
+        });
+      } catch (dbErr) {
+        if (fs.existsSync(destination)) {
+          fs.unlinkSync(destination);
+        }
+        throw dbErr;
+      }
+
+      if (previousPublicId && previousPublicId !== filename) {
+        safeDeleteUnusedHeroFile(previousPublicId, turf.images);
+      }
+
+      res.json({
+        message: 'Turf card image updated successfully.',
+        turfCardImageUrl: imageUrl,
+        turfCardImagePublicId: filename,
+        turfCardUpdatedAt: updatedAt,
+      });
+    } catch (error) {
+      console.error('Upload turf card image error:', error);
+      res.status(500).json({ error: 'Unable to upload the image. Please try again.' });
+    }
+  }
+);
+
+// Remove turf card image (Authorized Turf Owner only)
+router.delete('/:id/card-image', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: {
+        id: true,
+        images: true,
+        turfCardImagePublicId: true,
+      },
+    });
+
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const previousPublicId = turf.turfCardImagePublicId;
+
+    await prisma.turf.update({
+      where: { id: turf.id },
+      data: {
+        turfCardImageUrl: null,
+        turfCardImagePublicId: null,
+        turfCardUpdatedAt: new Date(),
+      },
+    });
+
+    safeDeleteUnusedHeroFile(previousPublicId, turf.images);
+
+    res.json({
+      message: 'Turf card image removed successfully.',
+      turfCardImageUrl: null,
+    });
+  } catch (error) {
+    console.error('Remove turf card image error:', error);
+    res.status(500).json({ error: 'Failed to remove turf card image.' });
+  }
+});
+
 // Get single turf
 router.get('/:id', async (req: Request, res: Response): Promise<any> => {
   try {

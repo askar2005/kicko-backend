@@ -58,6 +58,9 @@ model Turf {
   heroBackgroundImageUrl      String?
   heroBackgroundImagePublicId String?
   heroBackgroundUpdatedAt     DateTime?
+  turfCardImageUrl            String?
+  turfCardImagePublicId       String?
+  turfCardUpdatedAt           DateTime?
   bookings                    Booking[]
   reviews          Review[]
   bogoOffers       BOGOOffer[]
