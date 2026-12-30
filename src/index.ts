@@ -169,9 +169,14 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   }
   next(err);
 });
+const isServerless = Boolean(process.env.VERCEL);
+const uploadsStaticDir = isServerless
+  ? path.join('/tmp', 'uploads')
+  : path.join(__dirname, '../uploads');
+
 app.use(
   '/uploads',
-  express.static(path.join(__dirname, '../uploads'), {
+  express.static(uploadsStaticDir, {
     maxAge: '7d',
     etag: true,
   })
@@ -357,36 +362,44 @@ const ensureDatabaseSchema = async () => {
   }
 };
 
-ensureDatabaseSchema().finally(() => {
-  server.listen(Number(PORT), '0.0.0.0', () => {
-    console.log(`Server is running on port ${PORT} (env=${process.env.NODE_ENV || 'development'})`);
+if (!isServerless) {
+  ensureDatabaseSchema().finally(() => {
+    server.listen(Number(PORT), '0.0.0.0', () => {
+      console.log(`Server is running on port ${PORT} (env=${process.env.NODE_ENV || 'development'})`);
+    });
   });
-});
 
-const shutdown = async (signal: string) => {
-  console.log(`Received ${signal}. Closing server gracefully...`);
-  server.close(async () => {
-    try {
-      await prisma.$disconnect();
-    } finally {
-      process.exit(0);
-    }
+  const shutdown = async (signal: string) => {
+    console.log(`Received ${signal}. Closing server gracefully...`);
+    server.close(async () => {
+      try {
+        await prisma.$disconnect();
+      } finally {
+        process.exit(0);
+      }
+    });
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
   });
-};
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+}
 
-process.on('SIGTERM', () => {
-  void shutdown('SIGTERM');
-});
-process.on('SIGINT', () => {
-  void shutdown('SIGINT');
-});
 process.on('unhandledRejection', (reason) => {
   console.error('[Process] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
 });
 process.on('uncaughtException', (error) => {
   console.error('[Process] Uncaught exception:', error.message);
-  void shutdown('uncaughtException');
+  if (!isServerless) {
+    process.exit(1);
+  }
 });
+
+export { app };
+export default app;
 
 
 
