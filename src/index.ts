@@ -93,30 +93,49 @@ const defaultDevOrigins = [
   'http://127.0.0.1:5175',
 ];
 
-const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
+const defaultProdOrigins = [
+  'https://kicko-user.vercel.app',
+  'https://kicko-turf-owner.vercel.app',
+  'https://kicko-admin.vercel.app',
+];
+
+const configuredCorsOrigins = [
+  process.env.CORS_ORIGINS || '',
+  process.env.FRONTEND_URL || '',
+  process.env.OWNER_URL || '',
+  process.env.ADMIN_URL || '',
+]
+  .join(',')
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/$/, ''))
   .filter(Boolean);
 
-const allowedOrigins = new Set([...defaultDevOrigins, ...configuredCorsOrigins]);
+const allowedOrigins = new Set([
+  ...defaultDevOrigins,
+  ...defaultProdOrigins,
+  ...configuredCorsOrigins,
+]);
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin || allowedOrigins.has(origin) || configuredCorsOrigins.includes('*')) {
-        callback(null, true);
-        return;
-      }
-      if (process.env.NODE_ENV !== 'production') {
-        callback(null, true);
-        return;
-      }
-      callback(new Error('Not allowed by CORS'));
-    },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    const normalizedOrigin = origin ? origin.replace(/\/$/, '') : '';
+    if (!normalizedOrigin || allowedOrigins.has(normalizedOrigin) || configuredCorsOrigins.includes('*')) {
+      callback(null, true);
+      return;
+    }
+    if (process.env.NODE_ENV !== 'production') {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
 
 // Setup Rate Limiting
 const limiter = rateLimit({
@@ -241,6 +260,14 @@ app.use('/api/bogo-offers', bogoController);
 app.use('/api/tournaments', tournamentController);
 app.use('/api/slot-discounts', slotDiscountController);
 app.use('/api/access-requests', accessRequestController);
+
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('Unhandled backend error:', err);
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({
+    error: err?.message || 'Internal server error',
+  });
+});
 
 const PORT = process.env.PORT || 5000;
 
