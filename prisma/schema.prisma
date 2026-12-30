@@ -24,14 +24,15 @@ model User {
 }
 
 model TurfOwner {
-  id        String   @id @default(uuid())
-  name      String
-  email     String   @unique
-  password  String   @default("1234")
-  phone     String?
-  turfs     Turf[]
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String          @id @default(uuid())
+  name           String
+  email          String          @unique
+  password       String          @default("1234")
+  phone          String?
+  turfs          Turf[]
+  accessRequests AccessRequest[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 }
 
 model Turf {
@@ -59,6 +60,7 @@ model Turf {
   bogoOffers       BOGOOffer[]
   tournaments      Tournament[]
   slotDiscounts    SlotDiscount[]
+  accessRequests   AccessRequest[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 }
@@ -187,14 +189,39 @@ model TournamentRegistration {
 }
 
 model Admin {
-  id          String   @id @default(uuid())
-  name        String
-  email       String   @unique
-  phone       String?
-  firebaseUid String?  @unique
-  password    String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String          @id @default(uuid())
+  name           String
+  email          String          @unique
+  phone          String?
+  firebaseUid    String?         @unique
+  password       String
+  reviewedAccess AccessRequest[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model AccessRequest {
+  id             String    @id @default(uuid())
+  ownerId        String
+  owner          TurfOwner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  turfId         String
+  turf           Turf      @relation(fields: [turfId], references: [id], onDelete: Cascade)
+  applicantName  String
+  applicantEmail String
+  turfName       String
+  contactNumber  String
+  reason         String
+  status         String    @default("PENDING") // PENDING, APPROVED, REJECTED
+  reviewedById   String?
+  reviewedBy     Admin?    @relation(fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt     DateTime?
+  reviewNote     String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([ownerId, turfId, status])
+  @@index([status, createdAt])
+  @@index([turfId])
 }
 
 model Review {

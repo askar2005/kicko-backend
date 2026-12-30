@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middlewares/authMiddleware';
 import { razorpayClient, razorpayKeyId } from '../config/razorpay';
+import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -116,13 +117,7 @@ router.get('/owner', authenticateToken, requireRole(['owner', 'admin']), async (
       return res.status(401).json({ error: 'Owner authentication required' });
     }
 
-    // Find all turfs owned by this owner
-    const ownerTurfs = await prisma.turf.findMany({
-      where: { ownerId },
-      select: { id: true }
-    });
-
-    const turfIds = ownerTurfs.map(t => t.id);
+    const turfIds = await getAuthorizedTurfIdsForOwner(prisma, ownerId);
 
     const tournaments = await prisma.tournament.findMany({
       where: { turfId: { in: turfIds } },
@@ -235,8 +230,8 @@ router.post('/', authenticateToken, requireRole(['owner', 'admin']), async (req:
       return res.status(404).json({ error: 'Selected turf not found' });
     }
 
-    if (turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this turf' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', turf.id))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this turf' });
     }
 
     const tournament = await prisma.tournament.create({
@@ -296,8 +291,8 @@ router.put('/:id', authenticateToken, requireRole(['owner', 'admin']), async (re
       return res.status(404).json({ error: 'Tournament not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this tournament' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this tournament' });
     }
 
     const {
@@ -394,8 +389,8 @@ router.patch('/:id/status', authenticateToken, requireRole(['owner', 'admin']), 
       return res.status(404).json({ error: 'Tournament not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this tournament' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this tournament' });
     }
 
     const updated = await prisma.tournament.update({
@@ -425,8 +420,8 @@ router.delete('/:id', authenticateToken, requireRole(['owner', 'admin']), async 
       return res.status(404).json({ error: 'Tournament not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this tournament' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this tournament' });
     }
 
     await prisma.tournament.delete({ where: { id } });
@@ -452,8 +447,8 @@ router.get('/:id/registrations', authenticateToken, requireRole(['owner', 'admin
       return res.status(404).json({ error: 'Tournament not found' });
     }
 
-    if (tournament.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this tournament' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', tournament.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this tournament' });
     }
 
     const registrations = await prisma.tournamentRegistration.findMany({
@@ -493,8 +488,8 @@ router.patch('/registrations/:regId/status', authenticateToken, requireRole(['ow
       return res.status(404).json({ error: 'Registration not found' });
     }
 
-    if (reg.tournament.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this tournament' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', reg.tournament.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this tournament' });
     }
 
     const updated = await prisma.tournamentRegistration.update({

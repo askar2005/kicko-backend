@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middlewares/authMiddleware';
+import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -74,13 +75,8 @@ router.get('/owner', authenticateToken, requireRole(['owner']), async (req: Requ
     const authUser = (req as any).user;
     const { turfId } = req.query;
 
-    // Get owner's turfs
-    const ownerTurfs = await prisma.turf.findMany({
-      where: { ownerId: authUser.id },
-      select: { id: true, name: true }
-    });
-
-    const ownerTurfIds = ownerTurfs.map((t) => t.id);
+    // Get owner's authorized turfs (owned + approved access requests)
+    const ownerTurfIds = await getAuthorizedTurfIdsForOwner(prisma, authUser.id);
 
     if (ownerTurfIds.length === 0) {
       return res.json([]);
@@ -145,8 +141,8 @@ router.post('/', authenticateToken, requireRole(['owner']), async (req: Request,
       return res.status(404).json({ error: 'Turf not found' });
     }
 
-    if (turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this turf.' });
+    if (!(await hasOwnerTurfAccess(prisma, authUser.id, turf.id))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to manage this turf.' });
     }
 
     // Check duplicate offer for same turf and date
@@ -212,8 +208,8 @@ router.patch('/:id/status', authenticateToken, requireRole(['owner']), async (re
       return res.status(404).json({ error: 'BOGO offer not found' });
     }
 
-    if (offer.turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'Unauthorized: You do not own the turf associated with this offer.' });
+    if (!(await hasOwnerTurfAccess(prisma, authUser.id, offer.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to the turf associated with this offer.' });
     }
 
     const updated = await prisma.bOGOOffer.update({
@@ -244,8 +240,8 @@ router.put('/:id', authenticateToken, requireRole(['owner']), async (req: Reques
       return res.status(404).json({ error: 'BOGO offer not found' });
     }
 
-    if (offer.turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'Unauthorized: You do not own the turf associated with this offer.' });
+    if (!(await hasOwnerTurfAccess(prisma, authUser.id, offer.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to the turf associated with this offer.' });
     }
 
     const updateData: any = {};
@@ -287,8 +283,8 @@ router.delete('/:id', authenticateToken, requireRole(['owner']), async (req: Req
       return res.status(404).json({ error: 'BOGO offer not found' });
     }
 
-    if (offer.turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'Unauthorized: You do not own the turf associated with this offer.' });
+    if (!(await hasOwnerTurfAccess(prisma, authUser.id, offer.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to the turf associated with this offer.' });
     }
 
     await prisma.bOGOOffer.delete({

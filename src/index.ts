@@ -13,6 +13,7 @@ import authController from './controllers/authController';
 import bogoController from './controllers/bogoController';
 import tournamentController from './controllers/tournamentController';
 import slotDiscountController from './controllers/slotDiscountController';
+import accessRequestController from './controllers/accessRequestController';
 
 dotenv.config();
 
@@ -189,10 +190,11 @@ app.use('/api/auth', authController);
 app.use('/api/bogo-offers', bogoController);
 app.use('/api/tournaments', tournamentController);
 app.use('/api/slot-discounts', slotDiscountController);
+app.use('/api/access-requests', accessRequestController);
 
 const PORT = process.env.PORT || 5000;
 
-const ensureBookingSchema = async () => {
+const ensureDatabaseSchema = async () => {
   try {
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "Booking"
@@ -204,12 +206,40 @@ const ensureBookingSchema = async () => {
       ADD COLUMN IF NOT EXISTS "slotDiscountId" TEXT,
       ADD COLUMN IF NOT EXISTS "originalAmount" DOUBLE PRECISION;
     `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "AccessRequest" (
+        "id" TEXT NOT NULL,
+        "ownerId" TEXT NOT NULL,
+        "turfId" TEXT NOT NULL,
+        "applicantName" TEXT NOT NULL,
+        "applicantEmail" TEXT NOT NULL,
+        "turfName" TEXT NOT NULL,
+        "contactNumber" TEXT NOT NULL,
+        "reason" TEXT NOT NULL,
+        "status" TEXT NOT NULL DEFAULT 'PENDING',
+        "reviewedById" TEXT,
+        "reviewedAt" TIMESTAMP(3),
+        "reviewNote" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "AccessRequest_pkey" PRIMARY KEY ("id")
+      );
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "AccessRequest_ownerId_turfId_status_idx" ON "AccessRequest"("ownerId", "turfId", "status");
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "AccessRequest_status_createdAt_idx" ON "AccessRequest"("status", "createdAt");
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE UNIQUE INDEX IF NOT EXISTS "AccessRequest_ownerId_turfId_pending_key" ON "AccessRequest"("ownerId", "turfId") WHERE "status" = 'PENDING';
+    `);
   } catch (error) {
-    console.warn('Booking schema self-check skipped or failed:', error);
+    console.warn('Database schema self-check skipped or failed:', error);
   }
 };
 
-ensureBookingSchema().finally(() => {
+ensureDatabaseSchema().finally(() => {
   server.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });

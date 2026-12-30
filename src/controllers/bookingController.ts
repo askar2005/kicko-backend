@@ -2,6 +2,7 @@ import { Request, Response, Router } from 'express';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { authenticateToken } from '../middlewares/authMiddleware';
 import { classifySlotTimeStatus, getIstDateString, parseBookingDate, SlotValidationError } from '../utils/istTime';
+import { hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -505,9 +506,9 @@ router.get('/turf/:turfId', authenticateToken, async (req: Request, res: Respons
     }
 
     if (authUser.role === 'owner') {
-      const turf = await prisma.turf.findUnique({ where: { id: String(req.params.turfId) } });
-      if (!turf || turf.ownerId !== authUser.id) {
-        return res.status(403).json({ error: 'You do not own this turf.' });
+      const allowed = await hasOwnerTurfAccess(prisma, authUser.id, String(req.params.turfId));
+      if (!allowed) {
+        return res.status(403).json({ error: 'You do not have access to manage this turf.' });
       }
     }
     const { date } = req.query;

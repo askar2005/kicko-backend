@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole, AuthenticatedRequest } from '../middlewares/authMiddleware';
+import { getAuthorizedTurfIdsForOwner, hasOwnerTurfAccess } from '../utils/turfAuth';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -48,12 +49,7 @@ router.get('/owner', authenticateToken, requireRole(['owner', 'admin']), async (
       return res.status(401).json({ error: 'Owner authentication required' });
     }
 
-    const ownerTurfs = await prisma.turf.findMany({
-      where: { ownerId },
-      select: { id: true }
-    });
-
-    const turfIds = ownerTurfs.map((t) => t.id);
+    const turfIds = await getAuthorizedTurfIdsForOwner(prisma, ownerId);
 
     const discounts = await prisma.slotDiscount.findMany({
       where: { turfId: { in: turfIds } },
@@ -100,8 +96,8 @@ router.post('/', authenticateToken, requireRole(['owner', 'admin']), async (req:
       return res.status(404).json({ error: 'Turf not found' });
     }
 
-    if (turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this turf' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', turf.id))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this turf' });
     }
 
     const slotList: string[] = Array.isArray(slots) ? slots : [slots];
@@ -162,8 +158,8 @@ router.put('/:id', authenticateToken, requireRole(['owner', 'admin']), async (re
       return res.status(404).json({ error: 'Slot discount not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this discount' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this discount' });
     }
 
     const { discountPercentage, label, isActive, date, slot } = req.body;
@@ -213,8 +209,8 @@ router.patch('/:id/status', authenticateToken, requireRole(['owner', 'admin']), 
       return res.status(404).json({ error: 'Slot discount not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this discount' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this discount' });
     }
 
     const updated = await prisma.slotDiscount.update({
@@ -244,8 +240,8 @@ router.delete('/:id', authenticateToken, requireRole(['owner', 'admin']), async 
       return res.status(404).json({ error: 'Slot discount not found' });
     }
 
-    if (existing.turf.ownerId !== ownerId && req.user?.role !== 'admin') {
-      return res.status(403).json({ error: 'Unauthorized: You do not own this discount' });
+    if (req.user?.role !== 'admin' && !(await hasOwnerTurfAccess(prisma, ownerId || '', existing.turfId))) {
+      return res.status(403).json({ error: 'Unauthorized: You do not have access to this discount' });
     }
 
     await prisma.slotDiscount.delete({ where: { id } });

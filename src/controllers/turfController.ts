@@ -1,6 +1,7 @@
 import { Request, Response, Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middlewares/authMiddleware';
+import { hasOwnerTurfAccess } from '../utils/turfAuth';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -160,8 +161,9 @@ router.put('/:id/blocked-slots', authenticateToken, requireRole(['owner']), asyn
       return res.status(404).json({ error: 'Turf not found' });
     }
 
-    if (turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'You do not own this turf.' });
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
     }
 
     const activeSlots = parseSlotList(turf.activeSlots);
@@ -280,8 +282,9 @@ router.put('/:id/owner-booked-slot', authenticateToken, requireRole(['owner']), 
       return res.status(404).json({ error: 'Turf not found' });
     }
 
-    if (turf.ownerId !== authUser.id) {
-      return res.status(403).json({ error: 'You do not own this turf.' });
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
     }
 
     const normalizedSlot = normalizeSlotLabel(slot);
