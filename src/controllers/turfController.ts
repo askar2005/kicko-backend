@@ -169,8 +169,26 @@ router.get('/', async (req: Request, res: Response) => {
 router.get('/:id/availability', async (req: Request, res: Response): Promise<any> => {
   try {
     const { date } = req.query;
-    const snapshot = await getTurfSlotSnapshot(prisma, String(req.params.id), date ? String(date) : undefined);
+    const turfId = String(req.params.id);
+    const dateStr = date ? String(date) : undefined;
+    const snapshot = await getTurfSlotSnapshot(prisma, turfId, dateStr);
 
+    let slotPriceOverrides: Record<string, number> = {};
+    if (dateStr) {
+      try {
+        const overrides = await prisma.slotPriceOverride.findMany({
+          where: { turfId, date: dateStr },
+          select: { slot: true, price: true },
+        });
+        for (const ov of overrides) {
+          slotPriceOverrides[normalizeSlotLabel(ov.slot)] = Number(ov.price);
+        }
+      } catch (ovErr) {
+        console.warn('Slot price overrides lookup skipped:', ovErr);
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       serverTime: snapshot.serverTime,
       istDate: snapshot.istDate,
@@ -179,7 +197,8 @@ router.get('/:id/availability', async (req: Request, res: Response): Promise<any
       blockedSlotEntries: snapshot.blockedSlotEntries,
       bookedSlots: snapshot.bookedSlots,
       ownerBookedSlots: snapshot.ownerBookedSlots,
-      slotStates: snapshot.slotStates
+      slotStates: snapshot.slotStates,
+      slotPriceOverrides,
     });
   } catch (error) {
     console.error('Fetch turf availability error:', error);
@@ -938,6 +957,168 @@ router.delete('/:id/gallery', authenticateToken, requireRole(['owner']), async (
   } catch (error) {
     console.error('Delete gallery image error:', error);
     res.status(500).json({ error: 'Failed to remove gallery image.' });
+  }
+});
+
+// Get individual slot price overrides for a turf on a given date (public)
+router.get('/:id/slot-prices', async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const date = String(req.query.date || '').trim();
+    if (!date) {
+      return res.status(400).json({ error: 'date query parameter is required (YYYY-MM-DD).' });
+    }
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: { id: true, pricePerHour: true, slotPrices: true },
+    });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    let baseSlotPrices: Record<string, number> = {};
+    try {
+      if (turf.slotPrices) {
+        const parsed = typeof turf.slotPrices === 'string' ? JSON.parse(turf.slotPrices) : turf.slotPrices;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const num = Number(v);
+            if (Number.isFinite(num)) baseSlotPrices[normalizeSlotLabel(k)] = num;
+          }
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+
+    const rows = await prisma.slotPriceOverride.findMany({
+      where: { turfId, date },
+      select: { slot: true, price: true },
+    });
+    const overrides: Record<string, number> = {};
+    for (const row of rows) {
+      overrides[normalizeSlotLabel(row.slot)] = Number(row.price);
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      turfId,
+      date,
+      defaultPrice: Number(turf.pricePerHour || 0),
+      baseSlotPrices,
+      overrides,
+    });
+  } catch (error) {
+    console.error('Fetch slot prices error:', error);
+    res.status(500).json({ error: 'Failed to fetch slot prices.' });
+  }
+});
+
+// Set or update individual slot price for a specific date and slot (Authorized Turf Owner only)
+router.put('/:id/slot-price', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+    const date = String(req.body?.date || '').trim();
+    const rawSlot = String(req.body?.slot || '').trim();
+    const numericPrice = Number(req.body?.price);
+
+    if (!date || !rawSlot) {
+      return res.status(400).json({ error: 'date and slot are required.' });
+    }
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0 || numericPrice > 1000000) {
+      return res.status(400).json({ error: 'Price must be a valid positive amount up to ₹10,00,000.' });
+    }
+
+    const roundedPrice = Math.round(numericPrice * 100) / 100;
+    const slot = normalizeSlotLabel(rawSlot);
+
+    const turf = await prisma.turf.findUnique({
+      where: { id: turfId },
+      select: { id: true, activeSlots: true },
+    });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const activeSlots = parseSlotList(turf.activeSlots);
+    if (activeSlots.length > 0 && !new Set(activeSlots).has(slot)) {
+      return res.status(400).json({ error: 'This slot is not part of the turf schedule.' });
+    }
+
+    const snapshot = await getTurfSlotSnapshot(prisma, turf.id, date);
+    const state = snapshot.slotStates.find((item) => item.slot === slot)?.state || 'OPEN';
+    if (state !== 'OPEN') {
+      return res.status(409).json({
+        error: `Cannot edit price for a slot that is currently ${state.toLowerCase().replace('_', ' ')}. Only future available slots can be updated.`,
+      });
+    }
+
+    const saved = await prisma.slotPriceOverride.upsert({
+      where: { turfId_date_slot: { turfId: turf.id, date, slot } },
+      create: { turfId: turf.id, date, slot, price: roundedPrice },
+      update: { price: roundedPrice },
+    });
+
+    res.json({
+      message: 'Slot price updated successfully.',
+      override: { date: saved.date, slot: saved.slot, price: saved.price },
+    });
+  } catch (error) {
+    console.error('Update slot price error:', error);
+    res.status(500).json({ error: 'Failed to update slot price.' });
+  }
+});
+
+// Reset individual slot price override back to default (Authorized Turf Owner only)
+router.delete('/:id/slot-price', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
+  try {
+    const turfId = String(req.params.id);
+    const authUser = (req as any).user;
+    const date = String(req.body?.date || req.query?.date || '').trim();
+    const rawSlot = String(req.body?.slot || req.query?.slot || '').trim();
+
+    if (!date || !rawSlot) {
+      return res.status(400).json({ error: 'date and slot are required.' });
+    }
+
+    const slot = normalizeSlotLabel(rawSlot);
+    const turf = await prisma.turf.findUnique({ where: { id: turfId }, select: { id: true } });
+    if (!turf) {
+      return res.status(404).json({ error: 'Turf not found' });
+    }
+
+    const allowed = await hasOwnerTurfAccess(prisma, authUser.id, turf.id);
+    if (!allowed) {
+      return res.status(403).json({ error: 'You do not have access to manage this turf.' });
+    }
+
+    const snapshot = await getTurfSlotSnapshot(prisma, turf.id, date);
+    const state = snapshot.slotStates.find((item) => item.slot === slot)?.state || 'OPEN';
+    if (state !== 'OPEN') {
+      return res.status(409).json({
+        error: `Cannot reset price for a slot that is currently ${state.toLowerCase().replace('_', ' ')}.`,
+      });
+    }
+
+    await prisma.slotPriceOverride.deleteMany({
+      where: { turfId: turf.id, date, slot },
+    });
+
+    res.json({
+      message: 'Slot price reset to default.',
+      date,
+      slot,
+    });
+  } catch (error) {
+    console.error('Reset slot price error:', error);
+    res.status(500).json({ error: 'Failed to reset slot price.' });
   }
 });
 

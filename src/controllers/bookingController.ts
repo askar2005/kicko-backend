@@ -519,9 +519,10 @@ router.get('/turf/:turfId', authenticateToken, async (req: Request, res: Respons
 
     const bookings = await prisma.booking.findMany({
       where: whereClause,
-      include: authUser.role === 'customer' 
-        ? undefined 
-        : { user: { select: { id: true, name: true } } }
+      orderBy: { createdAt: 'desc' },
+      include: authUser.role === 'customer'
+        ? undefined
+        : { user: { select: { id: true, name: true, email: true, phone: true } } }
     });
     res.json(bookings);
   } catch (error) {

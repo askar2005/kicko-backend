@@ -84,7 +84,8 @@ const calculateBookingPaymentDetails = (
   turf: any,
   slots: string[],
   isBogoActive: boolean,
-  activeDiscounts: Array<{ id: string; slot: string; discountPercentage: number }>
+  activeDiscounts: Array<{ id: string; slot: string; discountPercentage: number }>,
+  priceOverrides: Record<string, number> = {}
 ) => {
   let slotPricesMap: Record<string, number> = {};
   try {
@@ -105,7 +106,10 @@ const calculateBookingPaymentDetails = (
 
   const slotItems = slots.map((slot) => {
     const norm = slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim();
-    const price = slotPricesMap[norm] !== undefined ? slotPricesMap[norm] : Number(turf.pricePerHour || 1200);
+    const overridePrice = priceOverrides[norm];
+    const price = overridePrice !== undefined
+      ? overridePrice
+      : (slotPricesMap[norm] !== undefined ? slotPricesMap[norm] : Number(turf.pricePerHour || 1200));
     const discount = activeDiscounts.find((d) => d.slot === norm);
     return {
       slot: norm,
@@ -204,8 +208,17 @@ router.post('/create-order', async (req: Request, res: Response): Promise<any> =
       }
     });
 
+    const priceOverrideRows = await prisma.slotPriceOverride.findMany({
+      where: { turfId, date },
+      select: { slot: true, price: true },
+    });
+    const priceOverrides: Record<string, number> = {};
+    for (const row of priceOverrideRows) {
+      priceOverrides[row.slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim()] = Number(row.price);
+    }
+
     const isBogoActive = Boolean(bogoOffer && slots.length >= 2);
-    const paymentDetails = calculateBookingPaymentDetails(turf, slots, isBogoActive, activeDiscounts);
+    const paymentDetails = calculateBookingPaymentDetails(turf, slots, isBogoActive, activeDiscounts, priceOverrides);
 
     const amount = paymentDetails.payableAmountInPaise;
 
@@ -421,8 +434,17 @@ router.post('/verify-payment', async (req: Request, res: Response): Promise<any>
       }
     });
 
+    const verifyOverrideRows = await prisma.slotPriceOverride.findMany({
+      where: { turfId, date },
+      select: { slot: true, price: true },
+    });
+    const verifyPriceOverrides: Record<string, number> = {};
+    for (const row of verifyOverrideRows) {
+      verifyPriceOverrides[row.slot.replace(/\s*[-\u2013\u2014]\s*/, ' - ').trim()] = Number(row.price);
+    }
+
     const isBogoActive = Boolean(bogoOffer && slots.length >= 2);
-    const paymentDetails = calculateBookingPaymentDetails(turf, slots, isBogoActive, activeDiscounts);
+    const paymentDetails = calculateBookingPaymentDetails(turf, slots, isBogoActive, activeDiscounts, verifyPriceOverrides);
 
     const bookingResults = await prisma.$transaction(
       async (tx) => {

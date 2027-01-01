@@ -65,8 +65,9 @@ model Turf {
   reviews          Review[]
   bogoOffers       BOGOOffer[]
   tournaments      Tournament[]
-  slotDiscounts    SlotDiscount[]
-  accessRequests   AccessRequest[]
+  slotDiscounts               SlotDiscount[]
+  slotPriceOverrides          SlotPriceOverride[]
+  accessRequests              AccessRequest[]
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 }
@@ -241,5 +242,19 @@ model Review {
   createdAt DateTime @default(now())
 
   @@unique([userId, turfId]) // One review per user per turf
+}
+
+model SlotPriceOverride {
+  id        String   @id @default(uuid())
+  turfId    String
+  turf      Turf     @relation(fields: [turfId], references: [id], onDelete: Cascade)
+  date      String   // YYYY-MM-DD (Asia/Kolkata)
+  slot      String   // Normalized "HH:MM - HH:MM"
+  price     Float
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([turfId, date, slot])
+  @@index([turfId, date])
 }
 

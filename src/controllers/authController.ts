@@ -25,6 +25,20 @@ const normalizeText = (value: unknown) => String(value || '').trim();
 
 const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
+const normalizeIndianPhone = (value: unknown): string | null => {
+  const digits = String(value || '').replace(/\D/g, '');
+  let national = digits;
+  if (digits.length === 12 && digits.startsWith('91')) {
+    national = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    national = digits.slice(1);
+  }
+  if (!/^[6-9]\d{9}$/.test(national)) {
+    return null;
+  }
+  return `+91${national}`;
+};
+
 const generateOtp = () => Math.floor(1000 + Math.random() * 9000).toString();
 
 const signToken = (entity: AuthEntity, role: AuthRole) =>
@@ -122,10 +136,11 @@ router.post('/register', async (req: Request, res: Response): Promise<any> => {
     const name = normalizeText(req.body.name);
     const email = normalizeEmail(req.body.email);
     const password = normalizeText(req.body.password);
-    const phone = normalizeText(req.body.phone) || '1234567890';
+    const phone = normalizeIndianPhone(req.body.phone);
 
     if (!name || !email || !password) return res.status(400).json({ success: false, error: 'Name, email, and password are required' });
     if (!isValidEmail(email)) return res.status(400).json({ success: false, error: 'Please enter a valid email address' });
+    if (!phone) return res.status(400).json({ success: false, error: 'Please enter a valid 10-digit Indian mobile number (+91)' });
     if (password.length < 6) return res.status(400).json({ success: false, error: 'Password must be at least 6 characters' });
 
     const existingUser = await prisma.user.findUnique({ where: { email } });
