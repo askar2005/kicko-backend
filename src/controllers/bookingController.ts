@@ -546,12 +546,15 @@ router.get('/admin/payments', async (req: Request, res: Response): Promise<any> 
       bookings.map((booking) => ({
         id: booking.id,
         bookingRef: `#${booking.id.slice(0, 6).toUpperCase()}`,
-        userName: booking.user.name,
-        userEmail: booking.user.email,
+        userName: booking.user?.name || booking.offlineCustomerName || 'Offline Customer',
+        userEmail: booking.user?.email || booking.offlineCustomerEmail || '',
         turfName: booking.turf.name,
         date: booking.date,
         timeSlot: `${booking.startTime} - ${booking.endTime}`,
-        amount: calculateBookingAmount(booking),
+        amount: booking.transactionMode === 'OFFLINE' && booking.offlineAmount != null
+          ? Number(booking.offlineAmount)
+          : calculateBookingAmount(booking),
+        transactionMode: booking.transactionMode || 'ONLINE',
         status: booking.paymentStatus || booking.status,
         paymentId: booking.paymentId,
         paymentOrderId: booking.paymentOrderId,

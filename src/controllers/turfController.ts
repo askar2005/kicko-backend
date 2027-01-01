@@ -1262,12 +1262,26 @@ router.put('/:id/blocked-slots', authenticateToken, requireRole(['owner']), asyn
 });
 
 // Manage owner temporary booked slots for offline holds
+const normalizeOfflinePhone = (value: unknown): string | null => {
+  const digits = String(value || '').replace(/\D/g, '');
+  let national = digits;
+  if (digits.length === 12 && digits.startsWith('91')) national = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) national = digits.slice(1);
+  if (!/^[6-9]\d{9}$/.test(national)) return null;
+  return `+91${national}`;
+};
+
+const isValidOfflineEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+
 router.put('/:id/owner-booked-slot', authenticateToken, requireRole(['owner']), async (req: Request, res: Response): Promise<any> => {
   try {
-    const { date, slot, status } = req.body as {
+    const { date, slot, status, customerName, customerPhone, customerEmail } = req.body as {
       date?: string;
       slot?: string;
       status?: 'BOOKED' | 'OPEN';
+      customerName?: string;
+      customerPhone?: string;
+      customerEmail?: string;
     };
     const authUser = (req as any).user;
 
@@ -1280,6 +1294,8 @@ router.put('/:id/owner-booked-slot', authenticateToken, requireRole(['owner']), 
       select: {
         id: true,
         ownerId: true,
+        pricePerHour: true,
+        slotPrices: true,
         activeSlots: true,
         ownerBookedSlots: true
       }
@@ -1294,62 +1310,188 @@ router.put('/:id/owner-booked-slot', authenticateToken, requireRole(['owner']), 
       return res.status(403).json({ error: 'You do not have access to manage this turf.' });
     }
 
+    const normalizedDate = String(date).trim();
     const normalizedSlot = normalizeSlotLabel(slot);
+    const [startTime = '', endTime = ''] = normalizedSlot.split(' - ').map((s) => s.trim());
     const activeSlots = parseSlotList(turf.activeSlots);
     if (activeSlots.length > 0 && !new Set(activeSlots).has(normalizedSlot)) {
       return res.status(400).json({ error: 'This slot is not available in the approved turf schedule.' });
     }
 
-    const snapshot = await getTurfSlotSnapshot(prisma, turf.id, String(date));
+    const snapshot = await getTurfSlotSnapshot(prisma, turf.id, normalizedDate);
     const currentState = snapshot.slotStates.find((item) => item.slot === normalizedSlot)?.state || 'OPEN';
 
     if (status === 'BOOKED') {
       if (currentState === 'BOOKED') {
-        return res.status(400).json({ error: 'This slot is already booked by a customer.' });
+        return res.status(409).json({ error: 'This slot is already booked by a customer.' });
       }
       if (currentState === 'BLOCKED') {
-        return res.status(400).json({ error: 'Unblock this slot before marking it as OWNER_BOOKED.' });
+        return res.status(409).json({ error: 'Unblock this slot before creating a manual booking.' });
       }
       if (currentState === 'OWNER_BOOKED') {
-        return res.json({
-          ...turf,
-          ownerBookedSlots: snapshot.ownerBookedSlots
-        });
+        return res.status(409).json({ error: 'This slot is already booked offline.' });
       }
-    }
 
-    const activeOwnerBookedSlots = snapshot.ownerBookedSlots.filter((hold) => {
-      return !(hold.date === String(date) && hold.slot === normalizedSlot);
-    });
+      const cleanName = String(customerName || '').trim();
+      const cleanEmail = String(customerEmail || '').trim().toLowerCase();
+      const cleanPhone = normalizeOfflinePhone(customerPhone);
 
-    if (status === 'BOOKED') {
-      const slotEnd = normalizedSlot.split(' - ')[1]?.trim();
-      const releaseAt = new Date(`${String(date).trim()}T${slotEnd}:00`);
+      if (!cleanName) {
+        return res.status(400).json({ error: 'Customer full name is required.' });
+      }
+      if (!cleanPhone) {
+        return res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number (+91).' });
+      }
+      if (!cleanEmail || !isValidOfflineEmail(cleanEmail)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
 
+      const releaseAt = new Date(`${normalizedDate}T${endTime}:00`);
       if (Number.isNaN(releaseAt.getTime()) || releaseAt.getTime() <= Date.now()) {
-        return res.status(400).json({ error: 'Cannot mark a past slot as OWNER_BOOKED.' });
+        return res.status(400).json({ error: 'Cannot create a manual booking for a past slot.' });
       }
 
+      // Compute authoritative server-side slot price (override -> slotPrices -> pricePerHour)
+      let resolvedPrice = Number(turf.pricePerHour || 0);
+      try {
+        if (turf.slotPrices) {
+          const parsed = typeof turf.slotPrices === 'string' ? JSON.parse(turf.slotPrices) : turf.slotPrices;
+          if (parsed && typeof parsed === 'object') {
+            for (const [k, v] of Object.entries(parsed)) {
+              if (normalizeSlotLabel(k) === normalizedSlot && Number.isFinite(Number(v))) {
+                resolvedPrice = Number(v);
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+      const override = await prisma.slotPriceOverride.findUnique({
+        where: { turfId_date_slot: { turfId: turf.id, date: normalizedDate, slot: normalizedSlot } },
+        select: { price: true },
+      });
+      if (override && Number.isFinite(Number(override.price))) {
+        resolvedPrice = Number(override.price);
+      }
+
+      const activeOwnerBookedSlots = snapshot.ownerBookedSlots.filter((hold) => {
+        return !(hold.date === normalizedDate && hold.slot === normalizedSlot);
+      });
       activeOwnerBookedSlots.push({
         slot: normalizedSlot,
-        date: String(date),
-        releaseAt: releaseAt.toISOString()
+        date: normalizedDate,
+        releaseAt: releaseAt.toISOString(),
+      });
+
+      const txResult = await prisma.$transaction(async (tx) => {
+        const existing = await tx.booking.findUnique({
+          where: {
+            turfId_date_startTime_endTime: {
+              turfId: turf.id,
+              date: normalizedDate,
+              startTime,
+              endTime,
+            },
+          },
+        });
+        if (existing && existing.status !== 'CANCELLED') {
+          throw new Error('SLOT_CONFLICT');
+        }
+
+        const booking = existing
+          ? await tx.booking.update({
+              where: { id: existing.id },
+              data: {
+                userId: null,
+                status: 'CONFIRMED',
+                transactionMode: 'OFFLINE',
+                offlineCustomerName: cleanName,
+                offlineCustomerPhone: cleanPhone,
+                offlineCustomerEmail: cleanEmail,
+                offlineAmount: resolvedPrice,
+                originalAmount: resolvedPrice,
+                createdByOwnerId: authUser.id,
+                paymentOrderId: null,
+                paymentId: null,
+                paymentStatus: 'UNPAID',
+                isBogo: false,
+                bogoOfferId: null,
+                freeSlot: null,
+                discountAmount: 0,
+                discountPercentage: 0,
+                slotDiscountId: null,
+              },
+            })
+          : await tx.booking.create({
+              data: {
+                userId: null,
+                turfId: turf.id,
+                date: normalizedDate,
+                startTime,
+                endTime,
+                status: 'CONFIRMED',
+                transactionMode: 'OFFLINE',
+                offlineCustomerName: cleanName,
+                offlineCustomerPhone: cleanPhone,
+                offlineCustomerEmail: cleanEmail,
+                offlineAmount: resolvedPrice,
+                originalAmount: resolvedPrice,
+                createdByOwnerId: authUser.id,
+                paymentStatus: 'UNPAID',
+              },
+            });
+
+        const updatedTurf = await tx.turf.update({
+          where: { id: turf.id },
+          data: { ownerBookedSlots: JSON.stringify(activeOwnerBookedSlots) },
+        });
+
+        return { booking, updatedTurf };
+      });
+
+      return res.json({
+        ...txResult.updatedTurf,
+        booking: txResult.booking,
+        ownerBookedSlots: activeOwnerBookedSlots,
+        slotStates: (await getTurfSlotSnapshot(prisma, turf.id, normalizedDate)).slotStates,
       });
     }
 
-    const savedTurf = await prisma.turf.update({
-      where: { id: turf.id },
-      data: {
-        ownerBookedSlots: JSON.stringify(activeOwnerBookedSlots)
-      }
+    // status === 'OPEN' -> Release owner-booked slot & cancel matching OFFLINE booking record
+    const activeOwnerBookedSlots = snapshot.ownerBookedSlots.filter((hold) => {
+      return !(hold.date === normalizedDate && hold.slot === normalizedSlot);
+    });
+
+    const savedTurf = await prisma.$transaction(async (tx) => {
+      await tx.booking.updateMany({
+        where: {
+          turfId: turf.id,
+          date: normalizedDate,
+          startTime,
+          endTime,
+          transactionMode: 'OFFLINE',
+          status: 'CONFIRMED',
+        },
+        data: { status: 'CANCELLED' },
+      });
+
+      return tx.turf.update({
+        where: { id: turf.id },
+        data: { ownerBookedSlots: JSON.stringify(activeOwnerBookedSlots) },
+      });
     });
 
     res.json({
       ...savedTurf,
       ownerBookedSlots: activeOwnerBookedSlots,
-      slotStates: (await getTurfSlotSnapshot(prisma, turf.id, String(date))).slotStates
+      slotStates: (await getTurfSlotSnapshot(prisma, turf.id, normalizedDate)).slotStates,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.message === 'SLOT_CONFLICT' || error?.code === 'P2002') {
+      return res.status(409).json({ error: 'This slot was just booked. Please refresh and choose another slot.' });
+    }
+    console.error('Update owner booked slot error:', error);
     res.status(500).json({ error: 'Failed to update owner booked slot' });
   }
 });
