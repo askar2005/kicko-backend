@@ -1346,7 +1346,15 @@ router.put('/:id/owner-booked-slot', authenticateToken, requireRole(['owner']), 
         return res.status(400).json({ error: 'Please enter a valid email address.' });
       }
 
-      const releaseAt = new Date(`${normalizedDate}T${endTime}:00`);
+      // Resolve slot end datetime in Asia/Kolkata (+05:30), rolling midnight-crossing slots (e.g. 23:00 - 00:00) to next day
+      const [startH = 0, startM = 0] = startTime.split(':').map(Number);
+      const [endH = 0, endM = 0] = endTime.split(':').map(Number);
+      const startMinutes = startH * 60 + startM;
+      const endMinutes = endH * 60 + endM;
+      const releaseAt = new Date(`${normalizedDate}T${endTime}:00+05:30`);
+      if (endMinutes <= startMinutes && !Number.isNaN(releaseAt.getTime())) {
+        releaseAt.setDate(releaseAt.getDate() + 1);
+      }
       if (Number.isNaN(releaseAt.getTime()) || releaseAt.getTime() <= Date.now()) {
         return res.status(400).json({ error: 'Cannot create a manual booking for a past slot.' });
       }
